@@ -5,7 +5,10 @@ description = "Always-on voice capture → local Japanese transcription → Clau
 requires-python = ">=3.11"
 dependencies = [
     "faster-whisper>=1.2",
-    "av>=14",
+    # av 19 dropped `metadata_errors` from `av.open()`, which faster-whisper 1.2.1
+    # (the latest, and it only asks for `av>=11`) still passes - every decode raises
+    # TypeError. Cap it here until a faster-whisper release stops passing it.
+    "av>=14,<19",
     "numpy>=1.26",
     "typer>=0.12",
     # messages.parse / output_config land in 0.73; earlier SDKs fail at the first summarize.
