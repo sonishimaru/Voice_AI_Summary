@@ -187,6 +187,7 @@ Anthropic の API キーは Claude Desktop の設定ファイルには書き込�
 - 日次まとめ（reduce）は各エピソードの要約を Claude API に送ります。発言の引用や人名も含まれます。
 - Claude Desktop で `transcript` / `recent` / `search_transcript` / `daily_summary` などのツールを使うと、その結果はチャットの裏側で動いているモデルに渡ります。
 - Slack / メール / リポジトリへの配信は、有効化した場合のみ発生します（既定はすべて無効。既定で有効なのは macOS 通知だけで、そこにはサマリのハイライト1行しか載りません）。
+- `paths.digest_mirror_dir` をクラウド同期フォルダ（Google ドライブなど）に向けた場合、**日次サマリだけ**がそこに書き出され、そのサービスによって同期されます。既定は未設定です。詳しくは「4. 日次サマリを他の場所と共有する」。
 - 録音を一時停止している間は、そもそも何も録音されていないので何も送信されません。
 
 Claude Desktop 上のチャット内容そのものは、vas とは別に**そのアカウントの Claude Desktop / Claude.ai 側のデータ設定**に従います（vas の API 呼び出しとは扱いが異なる場合があります）。保持期間などは vas 側からは確認できないので、ご自身の設定で確認してください。
@@ -210,13 +211,42 @@ Claude Desktop の `status` / `recent` や CLI の `vas status` / `vas episodes`
 
 1件の録音だけを消したい場合は `drop_recording(delete_audio=True)`。
 
-### 4. `vas harden` と FileVault
+### 4. 日次サマリを他の場所と共有する
+
+`paths.digest_mirror_dir` を設定すると、日次サマリがそのフォルダにも書き出されます。**出て行くのは日次サマリだけ**で、音声と全文の文字起こしは Mac の外に出ません。
+
+ファイル名は `YYYY-MM-DD.md`（例: `2026-12-15.md`）。1 日 1 ファイルで、作られるのは夜のダイジェスト生成時です。
+
+**Google ドライブに出す場合**
+
+Google ドライブ for desktop の同期フォルダを指定します。macOS では通常こちらです。
+
+```
+~/Library/CloudStorage/GoogleDrive-<あなたのメールアドレス>/My Drive/
+```
+
+`config.toml` の `[paths]` に 1 行足します（`<あなたのメールアドレス>` は実際のものに置き換え）。
+
+```toml
+digest_mirror_dir = "~/Library/CloudStorage/GoogleDrive-<あなたのメールアドレス>/My Drive/VoiceAISummary/digests"
+```
+
+フォルダは自動で作られます。以後、毎晩のダイジェストがマイドライブに同期され、スマホや他のアプリ、別の AI セッションからも読めます。
+
+**承知しておくこと**
+
+- ダイジェストには他人の発言や取引先名が含まれます。**クラウドに置いた時点でファイル権限は無力**で、守るのは Google アカウント側の共有設定だけです。会社のポリシー次第では、そもそも適さない場合があります
+- `vas harden` はクラウドフォルダの権限を直せないので、その旨を 1 回警告します（エラーではありません）
+- ドライブが未マウントでも同期が止まっていても、**ローカルのダイジェストと他の機能には影響しません**。その晩はドライブに現れないだけで、次回の生成時に追いつきます
+- Spotlight はこのフォルダの Markdown も本文まで索引します（前節参照）
+
+### 5. `vas harden` と FileVault
 
 `vas harden` は、データディレクトリ・ミラー・API キーファイル・launchd ログの権限を dir 700 / file 600 に修復します（シンボリックリンクは触らず、実際に変更したものだけを報告します）。`vas install-launchd` / `vas install-desktop` の直後に自動で実行されます。
 
 ただしこれはファイル権限による保護です。**同じ Mac の他のユーザーアカウントからは読めなくなりますが、あなたのログインアカウントやディスクそのものを持っている相手には効きません。** ディスク上の暗号化は FileVault だけが提供します。FileVault が無効な場合、`vas harden` は警告を表示します。
 
-### 5. Spotlight に索引されること
+### 6. Spotlight に索引されること
 
 ファイル権限は「同じ Mac の他のアカウント」に対する防御ですが、**Spotlight には効きません。** Spotlight はあなた自身の権限でファイルを読み、その**本文をシステムのインデックス（`/.Spotlight-V100`）に複製**します。
 
@@ -230,7 +260,7 @@ Claude Desktop の `status` / `recent` や CLI の `vas status` / `vas episodes`
 
 インデックスが肥大している場合（`/.Spotlight-V100` が数十GB など）、`sudo mdutil -E /` で作り直せます。なお Xcode の `DerivedData` も索引対象で、ビルドを繰り返す環境ではこちらのほうが大きくなりがちです。
 
-### 6. Claude Desktop のツールについて
+### 7. Claude Desktop のツールについて
 
 すべてのツールに読み取り専用 / 破壊的の注釈が付いており、Claude Desktop の承認ダイアログで区別できます。`drop_recording` / `delete_range` / `prune`、および `update_app` は「常に許可」にしないでください。
 
@@ -240,11 +270,11 @@ Claude Desktop の `status` / `recent` や CLI の `vas status` / `vas episodes`
 
 状態を変更するツール呼び出しはすべて `audit.jsonl` に記録され、`audit_log` ツールで読めます。
 
-### 7. Slack 取り込み
+### 8. Slack 取り込み
 
 `vas vocab import-slack` は既定で無効です（`[glossary] slack_import_enabled = false`）。一度用語集を作り終えたら、Slack アプリの設定で `xoxp-` トークンを失効させ、`~/.zshenv` から `VAS_SLACK_USER_TOKEN` を削除してください。トークンを常設しておく理由はありません。
 
-### 8. プロンプトについて
+### 9. プロンプトについて
 
 Claude に送るすべてのプロンプトで、文字起こし・要約・用語集はデータとして区切られており、指示として解釈されません。`add_vocabulary` / `vas vocab add` は制御文字や長すぎるエントリを拒否します。
 

@@ -282,11 +282,23 @@ class Config(BaseModel):
         """
         from .security import ensure_private_dir
 
-        dirs = [self.paths.root, self.paths.inbox, self.paths.store, self.paths.digests]
-        if (mirror := self.paths.digest_mirror) is not None:
-            dirs.append(mirror)
-        for p in dirs:
+        for p in (self.paths.root, self.paths.inbox, self.paths.store, self.paths.digests):
             ensure_private_dir(p)
+
+        if (mirror := self.paths.digest_mirror) is not None:
+            # The mirror is the one directory here that is meant to be read by
+            # something else, so it can point at a cloud-sync folder (Google Drive
+            # for desktop and the like) that is unmounted right now, or that has no
+            # POSIX modes to set. This method runs at the start of essentially every
+            # command, so letting that stop it would take the whole tool down over a
+            # convenience copy. `summarize._write_digest` already treats the mirror
+            # this way; warn once and carry on.
+            from .security import warn_once
+
+            try:
+                ensure_private_dir(mirror)
+            except OSError as exc:
+                warn_once(f"digest mirror {mirror} is not usable right now: {exc}")
 
 
 def load_config(path: Path | None = None) -> Config:

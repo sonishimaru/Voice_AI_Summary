@@ -10,6 +10,12 @@ data_dir = "~/Library/Application Support/VoiceAISummary"
 # Spotlight はここに置いた Markdown の本文まで索引します（他人の発話が無関係な
 # 検索に出ます）。フォルダ名を `.noindex` で終わらせるか、システム設定 >
 # Spotlight > プライバシー に追加してください。`vas harden` が索引状況を報告します。
+#
+# クラウド同期フォルダ（Google ドライブ for desktop など）も指定できます。その場合
+# ダイジェストは Mac の外に出るので、共有範囲はそのサービス側の設定で管理してください
+# （ファイル権限では守られません）。同期が止まっていたり未マウントでも、ローカルの
+# ダイジェストと他のコマンドには影響しません。README の「日次サマリを他の場所と
+# 共有する」を参照。
 # digest_mirror_dir = "~/voice-digests"
 
 [asr]
