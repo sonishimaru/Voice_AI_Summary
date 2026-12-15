@@ -76,6 +76,24 @@ def open_private(path: Path, mode: str = "w"):
     return os.fdopen(fd, mode, encoding="utf-8")
 
 
+_warned: set[str] = set()
+
+
+def warn_once(message: str) -> None:
+    """Print `message` to stderr the first time this process sees it.
+
+    For permanent conditions rather than transient ones -- an unreachable mirror
+    directory, say. `Config.ensure_dirs` runs at the start of essentially every
+    command, so an unconditional warning would repeat on every tool call and bury
+    whatever output it is mixed into. stderr, never stdout: the MCP server speaks
+    JSON-RPC on stdout and a stray line there breaks the session.
+    """
+    if message in _warned:
+        return
+    _warned.add(message)
+    print(message, file=sys.stderr)
+
+
 def ensure_private_dir(path: Path) -> bool:
     """Create `path` (and parents) if needed, and ensure it is not group/other-accessible.
 
@@ -131,13 +149,23 @@ class HardenChange:
     new_mode: int
 
 
-def _harden_one(path: Path, desired_mode: int, *, dry_run: bool) -> HardenChange | None:
+MIRROR_NO_MODES_WARNING = (
+    "digest mirror {mirror} does not support file permissions ({error}). "
+    "そこに置いたダイジェストはファイル権限では守られません。"
+    "共有範囲はそのサービス側（Google ドライブの共有設定など）で管理してください。"
+)
+
+
+def _harden_one(
+    path: Path, desired_mode: int, *, dry_run: bool, strict: bool = False
+) -> HardenChange | None:
     """Chmod `path` to `desired_mode` if it differs, reporting the change.
 
     Symlinks are skipped entirely (never followed, never chmod'd). A missing path is
     silently skipped. A failed chmod is logged to stderr and swallowed -- `harden` must
     get through the rest of the tree even if one entry (e.g. owned by another user)
-    can't be fixed.
+    can't be fixed. `strict` re-raises instead, for the one caller that would rather
+    learn a whole subtree is hopeless than fail its way through it one file at a time.
     """
     try:
         if path.is_symlink():
@@ -151,6 +179,8 @@ def _harden_one(path: Path, desired_mode: int, *, dry_run: bool) -> HardenChange
         try:
             path.chmod(desired_mode)
         except OSError as exc:
+            if strict:
+                raise
             print(f"harden: failed to chmod {path}: {exc}", file=sys.stderr)
             return None
     return HardenChange(path=path, old_mode=old_mode, new_mode=desired_mode)
@@ -201,11 +231,20 @@ def harden(
 
     mirror = cfg.paths.digest_mirror
     if mirror is not None and mirror.exists():
-        if (change := _harden_one(mirror, 0o700, dry_run=dry_run)) is not None:
-            changes.append(change)
-        for md_file in sorted(mirror.glob("*.md")):
-            if (change := _harden_one(md_file, 0o600, dry_run=dry_run)) is not None:
+        try:
+            change = _harden_one(mirror, 0o700, dry_run=dry_run, strict=True)
+        except OSError as exc:
+            # A mirror pointed at a cloud-sync or network volume (Google Drive for
+            # desktop, SMB, ...) has no POSIX modes to set. Say so once rather than
+            # once per digest, and do not walk its files: every one fails the same
+            # way, and the list would be nothing but noise.
+            warn_once(MIRROR_NO_MODES_WARNING.format(mirror=mirror, error=exc))
+        else:
+            if change is not None:
                 changes.append(change)
+            for md_file in sorted(mirror.glob("*.md")):
+                if (change := _harden_one(md_file, 0o600, dry_run=dry_run)) is not None:
+                    changes.append(change)
 
     if key_path is None:
         from .llm import api_key_path

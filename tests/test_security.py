@@ -477,3 +477,84 @@ class TestSpotlight:
         cfg.paths.root.mkdir(parents=True)
         self._fake_mdfind(monkeypatch, stdout="0\n")
         assert security.spotlight_report(cfg) is None
+
+
+class TestMirrorOnAForeignFilesystem:
+    """The digest mirror is the one directory here meant to be read by something
+    else, so it can point at a cloud-sync folder that is unmounted or has no POSIX
+    modes. Neither may take down a tool whose real job is the recording data."""
+
+    def _refuse_chmod_under(self, monkeypatch: pytest.MonkeyPatch, blocked: Path) -> None:
+        """Refuse chmod for `blocked` and anything in it, as a cloud mount does,
+        while leaving the local data directory working normally."""
+        real = Path.chmod
+
+        def _chmod(self: Path, mode: int, **kwargs: object) -> None:
+            if self == blocked or blocked in self.parents:
+                raise OSError(45, "Operation not supported")
+            real(self, mode, **kwargs)
+
+        monkeypatch.setattr(Path, "chmod", _chmod)
+
+    def _config(self, tmp_path: Path, mirror: Path):
+        from voice_ai_summary.config import Config
+
+        cfg = Config()
+        cfg.paths.data_dir = tmp_path / "data"
+        cfg.paths.digest_mirror_dir = mirror
+        return cfg
+
+    def test_ensure_dirs_survives_a_mirror_it_cannot_lock_down(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    ) -> None:
+        mirror = tmp_path / "drive"
+        mirror.mkdir(mode=0o755)
+        cfg = self._config(tmp_path, mirror)
+        security._warned.clear()
+        self._refuse_chmod_under(monkeypatch, mirror)
+
+        cfg.ensure_dirs()  # must not raise
+
+        assert "is not usable right now" in capsys.readouterr().err
+        assert cfg.paths.root.is_dir()  # the real work still happened
+
+    def test_ensure_dirs_survives_a_mirror_that_is_not_mounted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        mirror = tmp_path / "CloudStorage" / "My Drive" / "digests"
+        cfg = self._config(tmp_path, mirror)
+        security._warned.clear()
+        real = security.ensure_private_dir
+
+        def _ensure(path: Path) -> bool:
+            if path == mirror:
+                raise OSError(30, "Read-only file system")
+            return real(path)
+
+        monkeypatch.setattr(security, "ensure_private_dir", _ensure)
+
+        cfg.ensure_dirs()  # must not raise
+
+        assert cfg.paths.inbox.is_dir()
+
+    def test_harden_reports_the_mirror_once_instead_of_per_digest(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    ) -> None:
+        mirror = tmp_path / "drive"
+        mirror.mkdir(mode=0o755)
+        for day in ("2026-12-13", "2026-12-14", "2026-12-15"):
+            digest = mirror / f"{day}.md"
+            digest.write_text("digest", encoding="utf-8")
+            digest.chmod(0o644)
+        cfg = self._config(tmp_path, mirror)
+        cfg.paths.root.mkdir(parents=True)
+        security._warned.clear()
+        self._refuse_chmod_under(monkeypatch, mirror)
+
+        changes = security.harden(cfg, log_dir=tmp_path / "logs", key_path=tmp_path / "key")
+
+        err = capsys.readouterr().err
+        assert err.count("does not support file permissions") == 1
+        assert "共有範囲" in err
+        # The mirror's files are never walked, so none of them is reported either.
+        assert not [c for c in changes if mirror in c.path.parents]
